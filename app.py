@@ -7,7 +7,10 @@ from google import genai
 from google.genai import types
 from pypdf import PdfReader
 
-load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=True)
+APP_DIR = Path(__file__).resolve().parent
+SAMPLE_FAQ_PATH = APP_DIR / "sample_polytechnic_faq.txt"
+
+load_dotenv(dotenv_path=APP_DIR / ".env", override=True)
 
 DEFAULT_MODELS = [
     "gemini-3.5-flash-lite",
@@ -96,6 +99,41 @@ def extract_documents_context(
     return "\n\n".join(sections), native_pdfs, loaded_files, errors
 
 
+def load_sample_handbook() -> tuple[str, str]:
+    """Load the bundled Apex Polytechnic sample handbook if present."""
+    if not SAMPLE_FAQ_PATH.is_file():
+        return "", ""
+    text = SAMPLE_FAQ_PATH.read_text(encoding="utf-8", errors="replace").strip()
+    if not text:
+        return "", ""
+    section = f"--- DOCUMENT: {SAMPLE_FAQ_PATH.name} ---\n{text}"
+    label = f"{SAMPLE_FAQ_PATH.name} ({len(text):,} chars)"
+    return section, label
+
+
+def resolve_knowledge_base(
+    uploaded_files,
+    include_sample: bool = False,
+) -> tuple[str, list[tuple[str, bytes]], list[str], list[str], bool]:
+    """Build document context from uploads, falling back to the sample handbook."""
+    document_context, native_pdfs, loaded_files, file_errors = extract_documents_context(
+        uploaded_files
+    )
+
+    if not uploaded_files or include_sample:
+        sample_section, sample_label = load_sample_handbook()
+        if sample_section:
+            document_context = (
+                f"{sample_section}\n\n{document_context}".strip()
+                if document_context
+                else sample_section
+            )
+            loaded_files = [sample_label, *loaded_files]
+            return document_context, native_pdfs, loaded_files, file_errors, True
+
+    return document_context, native_pdfs, loaded_files, file_errors, False
+
+
 def build_system_instruction(document_context: str, has_native_pdfs: bool = False) -> str:
     """Combine strict grounding rules with extracted document text or native PDF note."""
     if document_context and has_native_pdfs:
@@ -169,8 +207,8 @@ def main() -> None:
     st.title("🎓 Polytechnic Student Help & Admissions FAQ")
     st.markdown(
         "Get instant answers on polytechnic admissions, diploma programs, syllabus details, "
-        "fees, and student services—grounded strictly in the official PDF or TXT documents "
-        "you upload in the sidebar."
+        "fees, and student services—preloaded with the **Apex Polytechnic Institute** sample "
+        "handbook, or grounded strictly in the PDF/TXT documents you upload in the sidebar."
     )
 
     if "messages" not in st.session_state:
@@ -186,16 +224,31 @@ def main() -> None:
             accept_multiple_files=True,
             help="Upload a college brochure, syllabus, handbook, or admissions FAQ.",
         )
-        document_context, native_pdfs, loaded_files, file_errors = extract_documents_context(
-            uploaded_files
+        include_sample = (
+            st.checkbox("Also include sample Apex Polytechnic handbook", value=False)
+            if uploaded_files
+            else False
         )
+        (
+            document_context,
+            native_pdfs,
+            loaded_files,
+            file_errors,
+            sample_active,
+        ) = resolve_knowledge_base(uploaded_files, include_sample=include_sample)
         st.session_state.native_pdfs = native_pdfs
 
         if loaded_files:
             st.success(f"Loaded {len(loaded_files)} document(s):")
             for item in loaded_files:
                 st.caption(f"• {item}")
-        else:
+
+        if not uploaded_files and sample_active:
+            st.info(
+                "Sample handbook (`sample_polytechnic_faq.txt`) is active as the default "
+                "knowledge base. Upload your own PDF/TXT files above to replace or add to it."
+            )
+        elif not loaded_files:
             st.info("Upload one or more PDF/TXT files to provide admissions context.")
 
         for err in file_errors:
